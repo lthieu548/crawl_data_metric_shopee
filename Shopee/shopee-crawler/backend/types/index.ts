@@ -19,8 +19,6 @@ export type JobStatus =
   | 'error';
 
 export interface CrawlConfig {
-  maxPages: number;
-  maxProducts: number;
   delayMs: number;
   maxRetries: number;
   crawlVariants: boolean;
@@ -29,8 +27,6 @@ export interface CrawlConfig {
 }
 
 export const DEFAULT_CRAWL_CONFIG: CrawlConfig = {
-  maxPages: 3,
-  maxProducts: 50,
   delayMs: 3000,
   maxRetries: 2,
   crawlVariants: true,
@@ -125,10 +121,17 @@ export interface SearchProductSummary {
   price: number | null;
   price_min: number | null;
   price_max: number | null;
+  price_before_discount: number | null;
+  price_after_discount: number | null;
+  discount_percent: number | null;
+  sold_count: number | null;
   sold_display: string | null;
+  sold_period: 'month' | 'total' | null;
   rating: number | null;
   location: string | null;
+  shipping_time: string | null;
   shop_type: string | null;
+  badges: string[];
   image_url: string | null;
   source: SourceInfo;
 }
@@ -147,6 +150,7 @@ export interface QueueItem {
   needs_verification: boolean;
   last_error: string | null;
   updated_at: string;
+  card?: SearchProductSummary;
 }
 
 export interface JobStats {

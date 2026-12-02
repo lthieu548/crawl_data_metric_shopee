@@ -77,20 +77,34 @@ export function parseIntegerText(raw: string | null | undefined): number | null 
 }
 
 /**
- * Preserves abbreviated sold text (e.g. "1,2k", "10k+") in sold_display
+ * Preserves abbreviated sold text (e.g. "1,2k", "10k+", "6k+ Sold/Month")
  * and only populates sold_count when an exact integer is shown.
  */
 export function parseSoldInfo(raw: string | null | undefined): {
   sold_count: number | null;
   sold_display: string | null;
+  sold_period: 'month' | 'total' | null;
 } {
   const text = cleanText(raw);
-  if (!text) return { sold_count: null, sold_display: null };
-  const stripped = text.replace(/đã bán/i, '').trim();
-  if (!stripped) return { sold_count: null, sold_display: null };
+  if (!text) return { sold_count: null, sold_display: null, sold_period: null };
+  const stripped = text
+    .replace(/đã bán/gi, '')
+    .replace(/\bsold\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return { sold_count: null, sold_display: null, sold_period: null };
+
+  const lower = stripped.toLowerCase();
+  const sold_period = /\/\s*month|\/\s*tháng|per month/i.test(lower)
+    ? 'month'
+    : /đã bán|\bsold\b/i.test(text)
+      ? 'total'
+      : null;
+
   const exact = parseIntegerText(stripped);
   return {
     sold_count: exact,
     sold_display: stripped,
+    sold_period,
   };
 }

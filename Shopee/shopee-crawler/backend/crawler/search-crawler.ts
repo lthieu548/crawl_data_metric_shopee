@@ -8,6 +8,9 @@ import { parseSearchHtml } from '../parser/search-parser.js';
 import { scrollIncrementally } from './scroll-handler.js';
 import { randomDelay } from './human-behavior.js';
 
+const MAX_SEARCH_PAGES_SAFETY = 30;
+const SEARCH_SCROLL_MAX_STEPS = 80;
+
 export class UserActionRequiredError extends Error {
   public readonly reason: string;
 
@@ -41,7 +44,10 @@ export class SearchCrawler {
       const url = new URL(page.url());
       const kw = url.searchParams.get('keyword');
       if (kw) return kw;
-      const inputVal = await page.locator('input.shopee-searchbar-input__input').first().inputValue({ timeout: 1500 });
+      const inputVal = await page
+        .locator('input.shopee-searchbar-input__input')
+        .first()
+        .inputValue({ timeout: 1500 });
       return inputVal?.trim() || null;
     } catch {
       return null;
@@ -60,13 +66,14 @@ export class SearchCrawler {
     const searchUrl = page.url();
     const collectedMap = new Map<string, SearchProductSummary>();
     let incomplete = false;
+    let currentPage = 1;
 
-    for (let currentPage = 1; currentPage <= config.maxPages; currentPage++) {
+    while (!shouldStop()) {
+      await waitIfPaused();
       if (shouldStop()) {
         incomplete = true;
         break;
       }
-      await waitIfPaused();
 
       const health = await this.sessionManager.checkPageHealth(page);
       if (!health.ok) {
@@ -83,8 +90,8 @@ export class SearchCrawler {
       const scrollResult = await scrollIncrementally(
         page,
         750,
-        Math.max(500, Math.min(config.delayMs, 1500)),
-        25,
+        Math.max(700, Math.min(config.delayMs, 1800)),
+        SEARCH_SCROLL_MAX_STEPS,
         async (step) => {
           if (shouldStop()) return false;
           await waitIfPaused();
@@ -102,7 +109,6 @@ export class SearchCrawler {
           const newlyAdded: SearchProductSummary[] = [];
 
           for (const item of parsed) {
-            if (collectedMap.size >= config.maxProducts) break;
             if (!collectedMap.has(item.normalized_url)) {
               item.source.position = collectedMap.size + 1;
               collectedMap.set(item.normalized_url, item);
@@ -119,33 +125,46 @@ export class SearchCrawler {
             await onDiscovered(newlyAdded);
           }
 
-          if (collectedMap.size >= config.maxProducts) {
-            return false;
-          }
           return true;
         },
       );
 
-      if (!scrollResult.reachedBottom && collectedMap.size < config.maxProducts) {
+      if (!scrollResult.reachedBottom) {
         incomplete = true;
+        await this.logger.warn(
+          jobId,
+          'search',
+          `Trang ${currentPage} có thể chưa cuộn tới cuối thật sự (đã dừng sau ${scrollResult.steps} bước).`,
+        );
       }
 
-      if (collectedMap.size >= config.maxProducts) {
-        await this.logger.info(jobId, 'search', `Đã đạt giới hạn ${config.maxProducts} sản phẩm.`);
+      if (shouldStop()) {
+        incomplete = true;
         break;
       }
 
-      if (!config.allowPagination || currentPage >= config.maxPages) {
+      if (!config.allowPagination) {
         break;
       }
 
-      const moved = await this.goToNextPage(page);
+      if (currentPage >= MAX_SEARCH_PAGES_SAFETY) {
+        incomplete = true;
+        await this.logger.warn(
+          jobId,
+          'search',
+          `Đạt giới hạn an toàn ${MAX_SEARCH_PAGES_SAFETY} trang tìm kiếm, dừng để tránh vòng lặp bất thường.`,
+        );
+        break;
+      }
+
+      const moved = await this.goToNextPage(page, currentPage);
       if (!moved) {
         await this.logger.info(jobId, 'search', 'Không còn trang tiếp theo hoặc nút phân trang bị vô hiệu hóa.');
         break;
       }
 
-      await randomDelay(Math.max(1500, config.delayMs), config.delayMs + 2000);
+      currentPage++;
+      await randomDelay(Math.max(1500, config.delayMs), config.delayMs + 2200);
     }
 
     const results = Array.from(collectedMap.values());
@@ -159,35 +178,98 @@ export class SearchCrawler {
     };
   }
 
-  private async goToNextPage(page: Page): Promise<boolean> {
+  private async goToNextPage(page: Page, currentPage: number): Promise<boolean> {
     const nextSelectors = [
       ...SHOPEE_SELECTORS.search.nextPageButton,
       'a[aria-label="Next"]',
       'button[aria-label="Next"]',
     ];
+
+    const previousUrl = page.url();
+    const previousFirstCard = await this.getFirstResultHref(page);
+
     for (const sel of nextSelectors) {
       const btn = page.locator(sel).first();
-      const count = await btn.count();
+      const count = await btn.count().catch(() => 0);
       if (count === 0) continue;
 
-      const isDisabled = await btn.evaluate((el) => {
-        const htmlEl = el as HTMLButtonElement;
-        return (
-          htmlEl.disabled === true ||
-          el.getAttribute('aria-disabled') === 'true' ||
-          el.className.includes('disabled')
-        );
-      });
+      const isDisabled = await btn
+        .evaluate((el) => {
+          const htmlEl = el as HTMLButtonElement;
+          return (
+            htmlEl.disabled === true ||
+            el.getAttribute('aria-disabled') === 'true' ||
+            el.className.toLowerCase().includes('disabled')
+          );
+        })
+        .catch(() => false);
 
       if (isDisabled) return false;
 
-      await btn.scrollIntoViewIfNeeded();
+      await btn.scrollIntoViewIfNeeded().catch(() => {});
       await randomDelay(400, 900);
-      await btn.click();
+      await btn.click({ timeout: 5_000 }).catch(() => {});
       await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => {});
-      await randomDelay(1400, 2200);
-      return true;
+
+      const changed = await this.waitForSearchPageChange(page, previousUrl, previousFirstCard, currentPage + 1);
+      if (changed) {
+        await randomDelay(900, 1600);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private async getFirstResultHref(page: Page): Promise<string | null> {
+    try {
+      return await page.evaluate(() => {
+        const anchors = Array.from(document.querySelectorAll('a[href*="-i."], a[data-sqe="link"]'));
+        for (const a of anchors) {
+          const href = (a as HTMLAnchorElement).href;
+          if (href) return href;
+        }
+        return null;
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  private async waitForSearchPageChange(
+    page: Page,
+    previousUrl: string,
+    previousFirstCard: string | null,
+    expectedPage: number,
+  ): Promise<boolean> {
+    for (let i = 0; i < 20; i++) {
+      await page.waitForTimeout(500);
+      const currentUrl = page.url();
+      const currentFirstCard = await this.getFirstResultHref(page);
+
+      const urlChanged = currentUrl !== previousUrl;
+      const pageParam = this.getPageParam(currentUrl);
+      const pageParamAdvanced = pageParam !== null && pageParam >= expectedPage - 1;
+      const firstCardChanged =
+        !!currentFirstCard && !!previousFirstCard && currentFirstCard !== previousFirstCard;
+      const firstCardAppeared = !!currentFirstCard && !previousFirstCard;
+
+      if (pageParamAdvanced || firstCardChanged || firstCardAppeared || (urlChanged && !!currentFirstCard)) {
+        return true;
+      }
     }
     return false;
+  }
+
+  private getPageParam(url: string): number | null {
+    try {
+      const parsed = new URL(url);
+      const raw = parsed.searchParams.get('page');
+      if (raw === null) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    } catch {
+      return null;
+    }
   }
 }

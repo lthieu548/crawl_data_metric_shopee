@@ -73,6 +73,49 @@ export function createApiServer(orchestrator: CrawlOrchestrator, rootDir: string
     }
   });
 
+  app.get('/api/jobs/:jobId/products/:productKey', async (req: Request, res: Response) => {
+    try {
+      const jobId = String(req.params.jobId);
+      const productKey = String(req.params.productKey);
+      const job = await orchestrator.storage.loadJobState(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found' });
+        return;
+      }
+
+      const [product, queue, searchResults] = await Promise.all([
+        orchestrator.storage.loadProduct(jobId, productKey),
+        orchestrator.storage.loadQueue(jobId),
+        orchestrator.storage.loadSearchResults(jobId),
+      ]);
+
+      const queueItem = queue.find((q) => q.key === productKey) ?? null;
+      const cardFromQueue = queueItem?.card ?? null;
+      const cardFromSearch =
+        searchResults.find((s) => {
+          const key = s.shop_id && s.product_id ? `${s.shop_id}_${s.product_id}` : null;
+          return key === productKey || s.normalized_url === queueItem?.normalized_url;
+        }) ?? null;
+      const card = cardFromQueue ?? cardFromSearch;
+
+      const hasDetail = Boolean(product);
+      const hasCard = Boolean(card);
+      res.json({
+        found: hasDetail || hasCard,
+        product: product ?? null, // backward compat
+        detail: product ?? null,
+        card,
+        meta: {
+          has_detail_file: hasDetail,
+          has_card_snapshot: hasCard,
+          queue_status: queueItem?.status ?? null,
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
   app.delete('/api/jobs/:jobId', async (req: Request, res: Response) => {
     try {
       const jobId = String(req.params.jobId);

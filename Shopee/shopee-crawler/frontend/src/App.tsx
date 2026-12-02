@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -9,12 +9,21 @@ import {
   Globe,
   RefreshCw,
   Trash2,
+  Eye,
+  X,
 } from 'lucide-react';
-import type { CrawlConfig, JobState, LogEntry, StatusSnapshot } from './types';
+import type {
+  CrawlConfig,
+  JobState,
+  LogEntry,
+  ProductDetailResponse,
+  ProductRecord,
+  QueueItem,
+  SearchCardSnapshot,
+  StatusSnapshot,
+} from './types';
 
 const DEFAULT_CONFIG: CrawlConfig = {
-  maxPages: 3,
-  maxProducts: 50,
   delayMs: 3000,
   maxRetries: 2,
   crawlVariants: true,
@@ -48,6 +57,14 @@ export default function App() {
   const [profileDir, setProfileDir] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailItem, setDetailItem] = useState<QueueItem | null>(null);
+  const [detailProduct, setDetailProduct] = useState<ProductRecord | null>(null);
+  const [detailCard, setDetailCard] = useState<SearchCardSnapshot | null>(null);
+  const [detailFound, setDetailFound] = useState<boolean | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailReqId = useRef(0);
 
   const loadJobs = async () => {
     try {
@@ -139,6 +156,94 @@ export default function App() {
     } catch {
       // Ignore
     }
+  };
+
+  const closeDetail = () => {
+    detailReqId.current += 1;
+    setDetailOpen(false);
+    setDetailItem(null);
+    setDetailProduct(null);
+    setDetailCard(null);
+    setDetailFound(null);
+    setDetailError(null);
+    setDetailLoading(false);
+  };
+
+  const openDetail = async (item: QueueItem) => {
+    if (!job) return;
+    const reqId = ++detailReqId.current;
+    setDetailOpen(true);
+    setDetailItem(item);
+    setDetailProduct(null);
+    setDetailCard(item.card ?? null);
+    setDetailFound(null);
+    setDetailError(null);
+    setDetailLoading(true);
+    try {
+      const res = await fetch(
+        `/api/jobs/${encodeURIComponent(job.job_id)}/products/${encodeURIComponent(item.key)}`,
+      );
+      const data = (await res.json()) as ProductDetailResponse & { error?: string };
+      if (reqId !== detailReqId.current) return;
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tải dữ liệu sản phẩm');
+      }
+      setDetailFound(Boolean(data.found));
+      setDetailProduct(data.detail ?? data.product ?? null);
+      setDetailCard(data.card ?? item.card ?? null);
+    } catch (err: unknown) {
+      if (reqId !== detailReqId.current) return;
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (reqId === detailReqId.current) {
+        setDetailLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!detailOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDetail();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detailOpen]);
+
+  const fmt = (v: unknown) => {
+    if (v === null || v === undefined || v === '') return '—';
+    if (Array.isArray(v)) return v.length ? v.join(', ') : '—';
+    if (typeof v === 'object') return JSON.stringify(v);
+    return String(v);
+  };
+  const fmtPrice = (v: unknown) => (typeof v === 'number' ? `${v.toLocaleString('vi-VN')}₫` : fmt(v));
+
+  const renderCardSection = (card: SearchCardSnapshot | null) => {
+    if (!card) {
+      return <div className="alert warning">Chưa có dữ liệu ngoài card (search snapshot) cho sản phẩm này.</div>;
+    }
+    return (
+      <div className="detail-section">
+        <div className="detail-grid">
+          <div className="detail-kv"><span className="k">Tên</span><span className="v">{fmt(card.name)}</span></div>
+          <div className="detail-kv"><span className="k">Badge shop</span><span className="v">{fmt(card.shop_type)}</span></div>
+          <div className="detail-kv"><span className="k">Giá hiển thị</span><span className="v">{fmtPrice(card.price_after_discount ?? card.price)}</span></div>
+          <div className="detail-kv"><span className="k">Giá trước giảm</span><span className="v">{fmtPrice(card.price_before_discount)}</span></div>
+          <div className="detail-kv"><span className="k">Giảm %</span><span className="v">{card.discount_percent != null ? `${card.discount_percent}%` : '—'}</span></div>
+          <div className="detail-kv"><span className="k">Khoảng giá</span><span className="v">{card.price_min != null || card.price_max != null ? `${fmtPrice(card.price_min)} - ${fmtPrice(card.price_max)}` : '—'}</span></div>
+          <div className="detail-kv"><span className="k">Rating</span><span className="v">{fmt(card.rating)}</span></div>
+          <div className="detail-kv"><span className="k">Đã bán</span><span className="v">{fmt(card.sold_display)}{card.sold_period ? ` (${card.sold_period})` : ''}</span></div>
+          <div className="detail-kv"><span className="k">Vị trí</span><span className="v">{fmt(card.location)}</span></div>
+          <div className="detail-kv"><span className="k">Thời gian/ship</span><span className="v">{fmt(card.shipping_time)}</span></div>
+          <div className="detail-kv"><span className="k">Tags/badges</span><span className="v">{fmt(card.badges)}</span></div>
+          <div className="detail-kv"><span className="k">Nguồn</span><span className="v">page {card.source.page}, pos {card.source.position}</span></div>
+        </div>
+        <details style={{ marginTop: 10 }}>
+          <summary style={{ cursor: 'pointer', color: '#475569', fontSize: 13 }}>JSON ngoài card</summary>
+          <pre className="json-view" style={{ marginTop: 8 }}>{JSON.stringify(card, null, 2)}</pre>
+        </details>
+      </div>
+    );
   };
 
   return (
@@ -284,32 +389,6 @@ export default function App() {
         <h2>Cấu hình thu thập</h2>
         <div className="config-grid">
           <div className="field">
-            <label>Số trang tối đa</label>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              value={config.maxPages}
-              disabled={isRunning}
-              onChange={(e) =>
-                setConfig({ ...config, maxPages: Number(e.target.value) || 1 })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Số sản phẩm tối đa</label>
-            <input
-              type="number"
-              min={1}
-              max={1000}
-              value={config.maxProducts}
-              disabled={isRunning}
-              onChange={(e) =>
-                setConfig({ ...config, maxProducts: Number(e.target.value) || 1 })
-              }
-            />
-          </div>
-          <div className="field">
             <label>Thời gian chờ (ms)</label>
             <input
               type="number"
@@ -453,12 +532,13 @@ export default function App() {
                 <th>Thử lại</th>
                 <th>Phân loại đã lưu</th>
                 <th>Lỗi gần nhất</th>
+                <th>Dữ liệu</th>
               </tr>
             </thead>
             <tbody>
               {snapshot.queue.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: '#64748b' }}>
+                  <td colSpan={7} style={{ textAlign: 'center', color: '#64748b' }}>
                     Nhấn Open Browser → đăng nhập &amp; tìm kiếm trên Shopee → nhấn Start.
                   </td>
                 </tr>
@@ -479,6 +559,16 @@ export default function App() {
                     <td className="truncate" title={item.last_error ?? ''}>
                       {item.last_error ?? '—'}
                     </td>
+                    <td>
+                      <button
+                        onClick={() => openDetail(item)}
+                        disabled={!job}
+                        title="Xem dữ liệu đã crawl"
+                        style={{ padding: '4px 10px', fontSize: 12 }}
+                      >
+                        <Eye size={14} /> Xem
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -486,6 +576,57 @@ export default function App() {
           </table>
         </div>
       </div>
+
+      {detailOpen && (
+        <div className="modal-overlay" onClick={closeDetail}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>Dữ liệu sản phẩm đã crawl</h3>
+                <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
+                  {detailItem?.name ?? detailItem?.key}
+                  {detailItem?.key ? ` (${detailItem.key})` : ''}
+                </div>
+              </div>
+              <button onClick={closeDetail} title="Đóng" style={{ padding: '6px 8px' }}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              {detailLoading && <div>Đang tải dữ liệu...</div>}
+              {!detailLoading && detailError && <div className="alert error">{detailError}</div>}
+              {!detailLoading && !detailError && detailFound === false && !detailCard && (
+                <div className="alert warning">
+                  Sản phẩm này chưa có dữ liệu crawl đã lưu (chưa có snapshot ngoài card và chưa có file chi tiết).
+                </div>
+              )}
+              {!detailLoading && !detailError && (detailFound || detailCard) && (
+                <div className="detail-sections">
+                  <section>
+                    <h4 className="detail-title">Ngoài card (Search card)</h4>
+                    {renderCardSection(detailCard)}
+                  </section>
+                  <section>
+                    <h4 className="detail-title">Trong card (Chi tiết sản phẩm)</h4>
+                    {detailProduct ? (
+                      <details open>
+                        <summary style={{ cursor: 'pointer', color: '#475569', fontSize: 13, marginBottom: 8 }}>
+                          JSON chi tiết sản phẩm
+                        </summary>
+                        <pre className="json-view">{JSON.stringify(detailProduct, null, 2)}</pre>
+                      </details>
+                    ) : (
+                      <div className="alert warning">
+                        Chưa crawl chi tiết sản phẩm. Hiện chỉ có/hoặc chưa có dữ liệu ngoài card; chi tiết sẽ xuất hiện sau giai đoạn 2.
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

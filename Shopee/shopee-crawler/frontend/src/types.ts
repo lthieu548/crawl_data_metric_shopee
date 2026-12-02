@@ -17,8 +17,6 @@ export type JobStatus =
   | 'error';
 
 export interface CrawlConfig {
-  maxPages: number;
-  maxProducts: number;
   delayMs: number;
   maxRetries: number;
   crawlVariants: boolean;
@@ -55,6 +53,30 @@ export interface JobState {
   stats: JobStats;
 }
 
+export interface SearchCardSnapshot {
+  product_id: string | null;
+  shop_id: string | null;
+  name: string | null;
+  url: string;
+  normalized_url: string;
+  price: number | null;
+  price_min: number | null;
+  price_max: number | null;
+  price_before_discount: number | null;
+  price_after_discount: number | null;
+  discount_percent: number | null;
+  sold_count: number | null;
+  sold_display: string | null;
+  sold_period: 'month' | 'total' | null;
+  rating: number | null;
+  location: string | null;
+  shipping_time: string | null;
+  shop_type: string | null;
+  badges: string[];
+  image_url: string | null;
+  source: { keyword: string | null; page: number; position: number };
+}
+
 export interface QueueItem {
   key: string;
   product_id: string | null;
@@ -69,6 +91,7 @@ export interface QueueItem {
   needs_verification: boolean;
   last_error: string | null;
   updated_at: string;
+  card?: SearchCardSnapshot;
 }
 
 export interface LogEntry {
@@ -77,6 +100,20 @@ export interface LogEntry {
   stage: string;
   message: string;
   meta?: Record<string, unknown>;
+}
+
+export type ProductRecord = Record<string, unknown>;
+
+export interface ProductDetailResponse {
+  found: boolean;
+  product: ProductRecord | null;
+  detail?: ProductRecord | null;
+  card?: SearchCardSnapshot | null;
+  meta?: {
+    has_detail_file: boolean;
+    has_card_snapshot: boolean;
+    queue_status: QueueStatus | null;
+  };
 }
 
 export interface StatusSnapshot {

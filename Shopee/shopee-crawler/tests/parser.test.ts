@@ -35,6 +35,7 @@ test('parseSearchHtml extracts product cards and normalizes URLs without fabrica
   assert.equal(items[0].price_min, 89000);
   assert.equal(items[0].price_max, 105000);
   assert.equal(items[0].sold_display, '1,2k');
+  assert.equal(items[0].sold_period, 'total');
   assert.equal(items[0].rating, 4.8);
   assert.equal(items[0].location, 'TP. Hồ Chí Minh');
 });

@@ -5,12 +5,12 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev": "concurrently \"pnpm run dev:backend\" \"pnpm run dev:frontend\"",
     "dev:backend": "tsx watch backend/index.ts",
-    "dev:frontend": "npm --prefix frontend run dev",
-    "build": "npm run build:backend && npm run build:frontend",
+    "dev:frontend": "pnpm --dir frontend run dev",
+    "build": "pnpm run build:backend && pnpm run build:frontend",
     "build:backend": "tsc -p tsconfig.backend.json",
-    "build:frontend": "npm --prefix frontend run build",
+    "build:frontend": "pnpm --dir frontend run build",
     "start": "node dist/backend/index.js",
     "test": "tsx --test tests/*.test.ts"
   },

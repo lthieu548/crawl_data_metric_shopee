@@ -75,6 +75,41 @@ export class QueueManager {
     this.jobId = jobId;
   }
 
+  private mergeCardSnapshot(
+    existing: SearchProductSummary | undefined,
+    incoming: SearchProductSummary,
+  ): SearchProductSummary {
+    if (!existing) return incoming;
+    const prefer = <T>(a: T | null | undefined, b: T | null | undefined): T | null => {
+      if (a !== null && a !== undefined) return a;
+      if (b !== null && b !== undefined) return b;
+      return null;
+    };
+    const badges = Array.from(
+      new Set([...(existing.badges ?? []), ...(incoming.badges ?? [])].filter(Boolean)),
+    );
+    return {
+      ...existing,
+      ...incoming,
+      name: prefer(existing.name, incoming.name),
+      price: prefer(existing.price, incoming.price),
+      price_min: prefer(existing.price_min, incoming.price_min),
+      price_max: prefer(existing.price_max, incoming.price_max),
+      price_before_discount: prefer(existing.price_before_discount, incoming.price_before_discount),
+      price_after_discount: prefer(existing.price_after_discount, incoming.price_after_discount),
+      discount_percent: prefer(existing.discount_percent, incoming.discount_percent),
+      sold_count: prefer(existing.sold_count, incoming.sold_count),
+      sold_display: prefer(existing.sold_display, incoming.sold_display),
+      sold_period: prefer(existing.sold_period, incoming.sold_period),
+      rating: prefer(existing.rating, incoming.rating),
+      location: prefer(existing.location, incoming.location),
+      shipping_time: prefer(existing.shipping_time, incoming.shipping_time),
+      shop_type: prefer(existing.shop_type, incoming.shop_type),
+      badges,
+      image_url: prefer(existing.image_url, incoming.image_url),
+    };
+  }
+
   async load(): Promise<QueueItem[]> {
     this.items = await this.storage.loadQueue(this.jobId);
     this.rebuildIndex();
@@ -109,6 +144,12 @@ export class QueueManager {
       const { key, needsVerification } = buildProductKey(shopId, productId, normalizedUrl);
 
       if (this.indexByKey.has(key)) {
+        const existing = this.getItem(key);
+        if (existing) {
+          existing.card = this.mergeCardSnapshot(existing.card, item);
+          existing.name = existing.name ?? item.name;
+          existing.updated_at = timestamp;
+        }
         continue;
       }
 
@@ -126,6 +167,7 @@ export class QueueManager {
         needs_verification: needsVerification,
         last_error: null,
         updated_at: timestamp,
+        card: item,
       };
 
       this.indexByKey.set(key, this.items.length);
@@ -133,7 +175,7 @@ export class QueueManager {
       added++;
     }
 
-    if (added > 0) {
+    if (added > 0 || results.length > 0) {
       await this.save();
     }
     return added;

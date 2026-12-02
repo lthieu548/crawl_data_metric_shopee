@@ -55,13 +55,14 @@ export class CrawlOrchestrator extends EventEmitter {
     const jobs = await this.storage.listJobs();
     if (jobs.length > 0) {
       const latest = jobs[0];
+      latest.config = this.sanitizeConfig(latest.config);
       // If backend restarted while a job was running, mark it paused so user can resume safely
       if (latest.status === 'running') {
         latest.status = 'paused';
         latest.pause_reason = 'Ứng dụng đã khởi động lại. Nhấn Resume để tiếp tục.';
         latest.updated_at = nowIso();
-        await this.storage.saveJobState(latest);
       }
+      await this.storage.saveJobState(latest);
       this.currentJob = latest;
       this.queueManager = new QueueManager(this.storage, latest.job_id);
       await this.queueManager.load();
@@ -93,6 +94,24 @@ export class CrawlOrchestrator extends EventEmitter {
     return `job_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   }
 
+  private sanitizeConfig(input?: Partial<CrawlConfig> | null): CrawlConfig {
+    const raw = (input ?? {}) as Record<string, unknown>;
+    const bool = (value: unknown, fallback: boolean) =>
+      typeof value === 'boolean' ? value : fallback;
+    const num = (value: unknown, fallback: number, min: number, max: number) => {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+      return Math.min(max, Math.max(min, Math.floor(value)));
+    };
+
+    return {
+      delayMs: num(raw.delayMs, DEFAULT_CRAWL_CONFIG.delayMs, 300, 15000),
+      maxRetries: num(raw.maxRetries, DEFAULT_CRAWL_CONFIG.maxRetries, 0, 5),
+      crawlVariants: bool(raw.crawlVariants, DEFAULT_CRAWL_CONFIG.crawlVariants),
+      allowPagination: bool(raw.allowPagination, DEFAULT_CRAWL_CONFIG.allowPagination),
+      saveVariantHtml: bool(raw.saveVariantHtml, DEFAULT_CRAWL_CONFIG.saveVariantHtml),
+    };
+  }
+
   private async updateJob(patch: Partial<JobState>): Promise<void> {
     if (!this.currentJob) return;
     const products = await this.storage.loadAllProducts(this.currentJob.job_id);
@@ -101,9 +120,11 @@ export class CrawlOrchestrator extends EventEmitter {
       ? this.queueManager.computeStats(totalVariants)
       : this.currentJob.stats;
 
+    const merged = { ...this.currentJob, ...patch };
+    merged.config = this.sanitizeConfig(merged.config);
+
     this.currentJob = {
-      ...this.currentJob,
-      ...patch,
+      ...merged,
       stats,
       updated_at: nowIso(),
     };
@@ -132,7 +153,7 @@ export class CrawlOrchestrator extends EventEmitter {
       throw new Error(health.message ?? 'Trang Shopee hiện tại yêu cầu đăng nhập hoặc xác minh.');
     }
 
-    const config: CrawlConfig = { ...DEFAULT_CRAWL_CONFIG, ...partialConfig };
+    const config: CrawlConfig = this.sanitizeConfig(partialConfig);
     const jobId = this.generateJobId();
     await this.storage.initJobDirs(jobId);
 
@@ -274,6 +295,7 @@ export class CrawlOrchestrator extends EventEmitter {
     if (jobId && (!this.currentJob || this.currentJob.job_id !== jobId)) {
       const loaded = await this.storage.loadJobState(jobId);
       if (!loaded) throw new Error(`Không tìm thấy job ${jobId}`);
+      loaded.config = this.sanitizeConfig(loaded.config);
       this.currentJob = loaded;
       this.queueManager = new QueueManager(this.storage, jobId);
       await this.queueManager.load();
